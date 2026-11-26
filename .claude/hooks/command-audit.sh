@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
-# PreToolUse — log every bash command Claude runs. Non-blocking.
-set -euo pipefail
-
-LOG_DIR="${CLAUDE_PROJECT_DIR:-.}/.claude/logs"
-mkdir -p "$LOG_DIR"
-
-CMD=$(cat | python3 -c "
-import json, sys
-data = json.load(sys.stdin)
-print(data.get('tool_input', {}).get('command', '').strip())
-" 2>/dev/null) || CMD="(parse error)"
-
-printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$CMD" >> "$LOG_DIR/command-audit.log"
+# PreToolUse (Bash): log every shell command Claude runs, one line each, to
+# ~/.claude/audit/<project>-<YYYYMMDD>.log. Never blocks: always exits 0.
+# Claude Code passes the call as JSON on stdin (tool_input.command, cwd), not in environment vars.
+LOG_DIR="$HOME/.claude/audit"
+mkdir -p "$LOG_DIR" 2>/dev/null || exit 0
+python3 /dev/fd/3 "$LOG_DIR" 3<<'PY' 2>/dev/null
+import json, os, sys, time
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit(0)
+ti = d.get("tool_input") or {}
+cmd = " ".join(str(ti.get("command", "")).split())          # one line, however long the command
+desc = ti.get("description", "")
+cwd = d.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+proj = os.path.basename(os.environ.get("CLAUDE_PROJECT_DIR") or cwd) or "unknown"
+line = f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} [{proj}] {cwd} $ {cmd}" + (f"   # {desc}" if desc else "")
+with open(os.path.join(sys.argv[1], f"{proj}-{time.strftime('%Y%m%d')}.log"), "a") as fh:
+    fh.write(line + "\n")
+PY
 exit 0
